@@ -1,2 +1,267 @@
-# Auto detect text files and perform LF normalization
-* text=auto
+namespace EasyPeasyFirstPersonController
+{
+    using UnityEngine;
+    using System.Collections.Generic;
+
+    public partial class FirstPersonController : MonoBehaviour
+    {
+        [Header("Movement")]
+        public float walkSpeed = 3f;
+        public float sprintSpeed = 5f;
+        public float jumpSpeed = 4f;
+        public float gravity = 9.81f;
+        public float mouseSensitivity = 2f;
+
+        [Header("Stamina")]
+        public float maxStamina = 100f;
+        public float staminaDrainRate = 25f;
+        public float staminaRegenRate = 30f;
+        public float staminaRegenDelay = 0.5f;
+
+        [Header("Footsteps")]
+        public float walkStepInterval = 0.5f;
+        public float sprintStepInterval = 0.35f;
+        public AudioClip defaultFootstep1;
+        public AudioClip defaultFootstep2;
+        public AudioClip defaultFootstep3;
+        public AudioClip defaultFootstep4;
+        public AudioClip snowFootstep1;
+        public AudioClip snowFootstep2;
+        public AudioClip snowFootstep3;
+
+        [Header("References")]
+        public Transform playerCamera;
+        public Transform cameraParent;
+        public Transform groundCheck;
+        public LayerMask groundMask;
+
+        [Header("Head Bob")]
+        public bool useHeadBob = true;
+        public float walkBobAmount = 0.05f;
+        public float sprintBobAmount = 0.1f;
+        public float walkBobSpeed = 10f;
+        public float sprintBobSpeed = 15f;
+
+        [HideInInspector] public CharacterController characterController;
+        [HideInInspector] public IInputManager input;
+        [HideInInspector] public Vector3 moveDirection;
+        [HideInInspector] public bool isGrounded;
+
+        private float xRotation = 0f;
+        private float currentStamina;
+        private float staminaRegenTimer;
+        private bool isSprinting;
+        private float footstepTimer;
+        private int footstepIndex;
+        private AudioSource audioSource;
+
+        [HideInInspector] public Camera cam;
+
+        private float bobTimer;
+        private float originalCamY;
+
+        [Header("Swimming")]
+        public float swimSpeed = 4f;
+        public float swimSprintSpeed = 6f;
+        public float waterDrag = 2f;
+        public LayerMask waterMask;
+        [HideInInspector] public bool isInWater;
+
+
+        private float staminaBarAlpha = 0f;
+        private float staminaBarTargetAlpha = 0f;
+
+        private Dictionary<string, AudioClip[]> footstepSounds;
+
+        void OnGUI()
+        {
+            if (staminaBarAlpha > 0.01f)
+            {
+                float barWidth = 25f;
+                float barHeight = 250f;
+                float x = Screen.width - 40f;
+                float y = (Screen.height - barHeight) / 2f;
+
+
+                Texture2D bgTex = new Texture2D(1, 1);
+                bgTex.SetPixel(0, 0, new Color(0f, 0f, 0f, staminaBarAlpha * 0.5f));
+                bgTex.Apply();
+                GUI.DrawTexture(new Rect(x, y, barWidth, barHeight), bgTex);
+
+
+                float fillHeight = (currentStamina / maxStamina) * (barHeight - 4f);
+                Texture2D fillTex = new Texture2D(1, 1);
+                fillTex.SetPixel(0, 0, new Color(1f, 1f, 1f, staminaBarAlpha));
+                fillTex.Apply();
+                GUI.DrawTexture(new Rect(x + 2f, y + barHeight - fillHeight - 2f, barWidth - 4f, fillHeight), fillTex);
+            }
+        }
+
+        private void Awake()
+        {
+            cam = playerCamera.GetComponent<Camera>();
+            originalCamY = cameraParent.localPosition.y;
+
+            Cursor.lockState = CursorLockMode.Locked;
+            Cursor.visible = false;
+
+            characterController = GetComponent<CharacterController>();
+            input = GetComponent<IInputManager>();
+
+            audioSource = GetComponent<AudioSource>();
+            if (!audioSource) audioSource = gameObject.AddComponent<AudioSource>();
+
+            currentStamina = maxStamina;
+
+            footstepSounds = new Dictionary<string, AudioClip[]>
+            {
+                { "Snow", new AudioClip[] { snowFootstep1, snowFootstep2, snowFootstep3 } },
+                { "Default", new AudioClip[] { defaultFootstep1, defaultFootstep2, defaultFootstep3, defaultFootstep4 } }
+            };
+        }
+
+        private void Update()
+        {
+            isGrounded = Physics.CheckSphere(groundCheck.position, 0.2f, groundMask, QueryTriggerInteraction.Ignore);
+
+            HandleMovement();
+            HandleRotation();
+            HandleStamina();
+            HandleFootsteps();
+            UpdateHeadBob();
+            UpdateStaminaBarAlpha();
+        }
+
+        void UpdateStaminaBarAlpha()
+        {
+            staminaBarTargetAlpha = (isSprinting || currentStamina < maxStamina) ? 1f : 0f;
+            staminaBarAlpha = Mathf.Lerp(staminaBarAlpha, staminaBarTargetAlpha, Time.deltaTime * 4f);
+        }
+
+        void HandleMovement()
+        {
+            float x = input.moveInput.x;
+            float z = input.moveInput.y;
+
+            Vector3 move = transform.right * x + transform.forward * z;
+            move.Normalize();
+
+            isSprinting = input.sprint && z > 0 && currentStamina > 0;
+            float targetSpeed = isSprinting ? sprintSpeed : walkSpeed;
+
+
+            float acceleration = 10f;
+            moveDirection.x = Mathf.Lerp(moveDirection.x, move.x * targetSpeed, Time.deltaTime * acceleration);
+            moveDirection.z = Mathf.Lerp(moveDirection.z, move.z * targetSpeed, Time.deltaTime * acceleration);
+
+            if (isGrounded && input.jump)
+            {
+                moveDirection.y = jumpSpeed;
+            }
+
+            if (isInWater)
+            {
+                moveDirection.y -= waterDrag * Time.deltaTime;
+                if (input.jump)
+                    moveDirection.y = jumpSpeed * 0.5f;
+            }
+            else
+            {
+                moveDirection.y -= gravity * Time.deltaTime;
+            }
+
+            characterController.Move(moveDirection * Time.deltaTime);
+        }
+
+        void HandleStamina()
+        {
+            if (isSprinting && isGrounded && !isInWater)
+            {
+                currentStamina -= staminaDrainRate * Time.deltaTime;
+                staminaRegenTimer = 0f;
+            }
+            else
+            {
+                staminaRegenTimer += Time.deltaTime;
+                if (staminaRegenTimer >= staminaRegenDelay)
+                    currentStamina += staminaRegenRate * Time.deltaTime;
+            }
+            currentStamina = Mathf.Clamp(currentStamina, 0f, maxStamina);
+        }
+
+        void HandleFootsteps()
+        {
+            if (!isGrounded || characterController.velocity.magnitude < 0.1f)
+            {
+                footstepTimer = 0f;
+                return;
+            }
+
+            float interval = isSprinting ? sprintStepInterval : walkStepInterval;
+            footstepTimer -= Time.deltaTime;
+
+            if (footstepTimer <= 0f)
+            {
+                footstepTimer = interval;
+                PlayFootstepSound();
+            }
+        }
+
+        void PlayFootstepSound()
+        {
+            RaycastHit hit;
+            if (Physics.Raycast(transform.position + Vector3.up * 0.5f, Vector3.down, out hit, 1.5f, groundMask))
+            {
+                string tag = hit.collider.tag;
+                AudioClip[] clips = footstepSounds.ContainsKey(tag) ? footstepSounds[tag] : footstepSounds["Default"];
+                footstepIndex = (footstepIndex + 1) % clips.Length;
+                AudioClip clip = clips[footstepIndex];
+
+                if (clip != null)
+                    audioSource.PlayOneShot(clip);
+            }
+        }
+
+        void HandleRotation()
+        {
+            float mouseX = input.lookInput.x * mouseSensitivity;
+            float mouseY = input.lookInput.y * mouseSensitivity;
+
+            transform.Rotate(Vector3.up * mouseX);
+
+            xRotation -= mouseY;
+            xRotation = Mathf.Clamp(xRotation, -90f, 90f);
+            playerCamera.localRotation = Quaternion.Euler(xRotation, 0f, 0f);
+        }
+
+        void UpdateHeadBob()
+        {
+            float newY = originalCamY;
+            if (useHeadBob && characterController.velocity.magnitude > 0.1f && isGrounded)
+            {
+                float currentBobAmount = isSprinting ? sprintBobAmount : walkBobAmount;
+                float currentBobSpeed = isSprinting ? sprintBobSpeed : walkBobSpeed;
+                bobTimer += Time.deltaTime * currentBobSpeed;
+                float bobOffset = Mathf.Sin(bobTimer) * currentBobAmount;
+                cameraParent.localPosition = new Vector3(cameraParent.localPosition.x, newY + bobOffset, cameraParent.localPosition.z);
+            }
+            else
+            {
+                bobTimer = 0;
+                cameraParent.localPosition = new Vector3(cameraParent.localPosition.x, newY, cameraParent.localPosition.z);
+            }
+        }
+
+        private void OnTriggerEnter(Collider other)
+        {
+            if (((1 << other.gameObject.layer) & waterMask) != 0)
+                isInWater = true;
+        }
+
+        private void OnTriggerExit(Collider other)
+        {
+            if (((1 << other.gameObject.layer) & waterMask) != 0)
+                isInWater = false;
+        }
+    }
+}
